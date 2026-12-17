@@ -4,18 +4,21 @@
 # its apk database from it.
 FROM dhi.io/alpine-base:3.24 AS runtime
 
+# DHI's Alpine 3.24 repository only ships PostgreSQL 18. Keep the client
+# binaries and libpq together, built for the same Alpine release as runtime.
+FROM postgres:19.0-alpine3.24 AS postgres
+
 # === Build stage: stage the runtime packages into /rootfs =====================
 FROM dhi.io/alpine-base:3.24-dev AS packages
 
 # - The apk database is seeded from the runtime image, so packages it already
 #   ships (DHI's hardened musl, openssl, busybox, CA bundle) are kept and only
 #   missing packages are staged.
-# - The DHI hardened repo is the default source (postgresql-client, tzdata,
+# - The DHI hardened repo is the default source (client libraries, tzdata,
 #   ca-certificates-bundle); stock Alpine is only reachable via the @stock
 #   tag, for s3cmd, which DHI does not carry. The Alpine branch is derived
 #   from the image's own DHI repo URL so it matches after Renovate bumps.
-# - --no-scripts skips install triggers (they would need a shell inside
-#   /rootfs), so the postgresql /usr/bin symlinks are created manually.
+# - --no-scripts skips install triggers (they would need a shell inside /rootfs).
 # - The build fails if a runtime package would be replaced.
 # The resulting apk database is kept so scanners (Trivy) see every package.
 COPY --from=runtime /lib/apk/db/installed /rootfs/lib/apk/db/installed
@@ -31,10 +34,8 @@ RUN set -eu; R=/rootfs; db="$R/lib/apk/db/installed"; \
     printf '%s\n@stock https://dl-cdn.alpinelinux.org/alpine/%s/main\n@stock https://dl-cdn.alpinelinux.org/alpine/%s/community\n' \
       "$dhi" "$v" "$v" > "$R/etc/apk/repositories"; \
     apk add --root "$R" --no-cache --no-scripts \
-      postgresql-client tzdata ca-certificates-bundle s3cmd@stock; \
-    for f in "$R"/usr/libexec/postgresql*/*; do \
-      ln -sf "${f#"$R"}" "$R/usr/bin/${f##*/}"; \
-    done; \
+      krb5-libs libedit libldap lz4-libs zlib zstd-libs \
+      tzdata ca-certificates-bundle s3cmd@stock; \
     pkgs > /tmp/final.pkgs; \
     test -z "$(comm -23 /tmp/runtime.pkgs /tmp/final.pkgs)"; \
     find "$R/lib/apk" -mindepth 1 ! -path "$R/lib/apk/db" ! -path "$db" -exec rm -rf {} +; \
@@ -44,6 +45,14 @@ RUN set -eu; R=/rootfs; db="$R/lib/apk/db/installed"; \
 FROM runtime
 
 COPY --from=packages /rootfs /
+COPY --from=postgres /usr/local/lib/libpq.so.5 /usr/lib/
+COPY --from=postgres \
+    /usr/local/bin/clusterdb /usr/local/bin/createdb /usr/local/bin/createuser \
+    /usr/local/bin/dropdb /usr/local/bin/dropuser /usr/local/bin/pg_amcheck \
+    /usr/local/bin/pg_basebackup /usr/local/bin/pg_dump /usr/local/bin/pg_dumpall \
+    /usr/local/bin/pg_isready /usr/local/bin/pg_receivewal /usr/local/bin/pg_recvlogical \
+    /usr/local/bin/pg_restore /usr/local/bin/pg_verifybackup /usr/local/bin/pgbench \
+    /usr/local/bin/psql /usr/local/bin/reindexdb /usr/local/bin/vacuumdb /usr/bin/
 
 COPY --chmod=755 backup /usr/local/bin/backup
 COPY --chmod=755 entrypoint.sh /sbin/entrypoint.sh
@@ -53,5 +62,7 @@ COPY --chmod=644 s3cfg /etc/s3cmd/s3cfg
 ENV S3CMD_CONFIG=/etc/s3cmd/s3cfg
 
 USER 65532:65532
+
+RUN pg_dump --version && pg_dumpall --version && pg_isready --version && psql --version
 
 CMD ["/sbin/entrypoint.sh"]
