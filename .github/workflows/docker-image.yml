@@ -30,7 +30,7 @@ env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
   # renovate: datasource=docker depName=docker/scout-cli
-  SCOUT_CLI_VERSION: 1.26.0
+  SCOUT_CLI_VERSION: 1.30.0
 
 jobs:
   build:
